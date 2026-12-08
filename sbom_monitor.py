@@ -200,6 +200,26 @@ class SBOMMonitor:
             self.logger.error("Error generating SBOM for %s: %s", project.name, e)
         return None
 
+    @staticmethod
+    def _flatten_pip_audit(data: Dict) -> List[Dict]:
+        """Turn pip-audit JSON output into a flat list of vulnerabilities.
+
+        pip-audit nests findings per package:
+        {"dependencies": [{"name": ..., "version": ..., "vulns": [{"id": ..., ...}]}], "fixes": []}
+        Each returned entry carries the package name and installed version.
+        pip-audit can list the same ID twice for a package, so duplicates are dropped.
+        """
+        vulns = []
+        seen = set()
+        for dep in data.get("dependencies", []):
+            for vuln in dep.get("vulns", []):
+                key = (dep.get("name", ""), vuln.get("id", ""))
+                if key in seen:
+                    continue
+                seen.add(key)
+                vulns.append({"name": dep.get("name", ""), "version": dep.get("version", ""), **vuln})
+        return vulns
+
     def scan_vulnerabilities(self, python_exe: Path, project: Path) -> List[Dict]:
         """Run pip-audit to find vulnerabilities."""
         try:
@@ -220,9 +240,9 @@ class SBOMMonitor:
             if result.returncode in [0, 1]:  # 0 = no vulns, 1 = vulns found
                 try:
                     data = json.loads(result.stdout)
-                    return data.get("vulnerabilities", [])
                 except json.JSONDecodeError:
                     return []
+                return self._flatten_pip_audit(data)
         except subprocess.TimeoutExpired:
             self.logger.warning("Timeout scanning vulnerabilities for %s", project.name)
         except Exception as e:
